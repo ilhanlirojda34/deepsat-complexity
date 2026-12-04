@@ -12,6 +12,9 @@ from src.models import build_model
 BYTES_PER_PARAMETER = 4  # float32
 
 
+
+
+
 def count_parameters(model: nn.Module) -> int:
     return sum(parameter.numel() for parameter in model.parameters())
 
