@@ -1,0 +1,21 @@
+{
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+  "cpu_logical_cores": 32,
+  "ram_total_gb": 31.2,
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "gpu_vram_total_gb": 7.9,
+  "nvidia_driver": "621.24",
+  "python": "3.14.4",
+  "torch": "2.11.0+cu128",
+  "cuda": "12.8",
+  "cudnn": 91900,
+  "numpy": "2.5.4",
+  "experiment": {
+    "epochs": 15,
+    "batch_size": 128,
+    "learning_rate": 0.001,
+    "inference_batch_size": 1024,
+    "inference_passes": 5
+  }
+}

@@ -1,0 +1,5 @@
+# torch ve torchvision burada YOK: GPU'na uygun build'i pytorch.org'dan kur (README'ye bak).
+numpy
+pandas
+psutil
+nvidia-ml-py
