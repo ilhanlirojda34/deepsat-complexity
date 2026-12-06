@@ -1,13 +1,14 @@
 """Tek bir (model, veri oranı, seed) koşumunu ölçüp sonuç satırını CSV'ye ekler.
 
 Her koşum ayrı süreçte çalışmalıdır (scripts.run_all bunu yapar): peak RAM/VRAM ve CUDA başlatma
-maliyeti koşumlar arasında karışmasın diye.
+maliyeti koşumlar arasında karışmasın diye. LibreHardwareMonitor açık olmalıdır (CPU gücü için).
 Örnek: python -m scripts.run_single --model deep_cnn --fraction 0.25 --seed 0
-Hızlı deneme: python -m scripts.run_single --model mlp --fraction 0.01 --epochs 1 --output results/smoke.csv
+Hızlı deneme: python -m scripts.run_single --model mlp --fraction 0.01 --seed 0 --epochs 1 --output results/smoke.csv
 """
 import argparse
 import gc
 import random
+import time
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
@@ -15,10 +16,13 @@ from time import perf_counter
 import numpy as np
 import torch
 
+from src.complexity import analyze_model
 from src.config import (
     BATCH_SIZE,
     CLASS_NAMES,
     EPOCHS,
+    GRID_CARBON_INTENSITY_G_PER_KWH,
+    IDLE_BASELINE_SECONDS,
     INFERENCE_BATCH_SIZE,
     INFERENCE_PASSES,
     LEARNING_RATE,
@@ -28,10 +32,24 @@ from src.config import (
     WARMUP_STEPS,
 )
 from src.data import load_channel_statistics, load_labels, load_split, stratified_subset_indices
-from src.measurement import BYTES_PER_MB, ResourceMeter, current_ram_mb, open_gpu_handle, process_peak_ram_mb
+from src.measurement import (
+    BYTES_PER_MB,
+    JOULES_PER_KWH,
+    ResourceMeter,
+    current_ram_mb,
+    open_gpu_handle,
+    process_peak_ram_mb,
+)
 from src.models import build_model
 from src.results import append_run
 from src.training import classification_metrics, predict, train_model
+
+
+def configure_torch() -> None:
+    torch.backends.cudnn.benchmark = False  # algoritma seçimi koşumdan koşuma süreyi oynatmasın
+    # Saf FP32: TF32 Tensor Core yolu kapalı, böylece ölçülen FLOP/s FP32 tepe değeriyle karşılaştırılabilir
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
 
 
 def set_seed(seed: int) -> None:
@@ -59,8 +77,32 @@ def warm_up(model_name, images, labels, statistics, seed) -> None:
     torch.cuda.synchronize()
 
 
+def energy_columns(prefix: str, meter: ResourceMeter, idle: ResourceMeter, passes: int = 1) -> dict:
+    """Toplam (GPU+CPU) ve net (boştaki güç düşülmüş) enerji, geçiş başına."""
+    gpu_energy = meter.gpu_energy_joules / passes
+    cpu_energy = meter.cpu_energy_joules / passes
+    total_energy = gpu_energy + cpu_energy
+    idle_energy = (idle.mean_gpu_power_watts + idle.mean_cpu_power_watts) * meter.duration_seconds / passes
+    return {
+        f"{prefix}_gpu_energy_j": gpu_energy,
+        f"{prefix}_cpu_energy_j": cpu_energy,
+        f"{prefix}_total_energy_j": total_energy,
+        f"{prefix}_net_energy_j": total_energy - idle_energy,
+        f"{prefix}_co2_g": total_energy / JOULES_PER_KWH * GRID_CARBON_INTENSITY_G_PER_KWH,
+        f"{prefix}_gpu_power_w": meter.mean_gpu_power_watts,
+        f"{prefix}_cpu_power_w": meter.mean_cpu_power_watts,
+        f"{prefix}_gpu_util_pct": meter.mean_gpu_utilization,
+        f"{prefix}_cpu_util_pct": meter.mean_cpu_utilization,
+        f"{prefix}_gpu_temp_max_c": meter.max_gpu_temperature,
+        f"{prefix}_cpu_temp_max_c": meter.max_cpu_temperature,
+        f"{prefix}_gpu_sm_clock_mean_mhz": meter.mean_gpu_sm_clock_mhz,
+        f"{prefix}_gpu_sm_clock_min_mhz": meter.min_gpu_sm_clock_mhz,
+        f"{prefix}_peak_rss_mb": meter.peak_rss_mb,
+    }
+
+
 def run_experiment(model_name: str, fraction: float, seed: int, epochs: int) -> dict:
-    torch.backends.cudnn.benchmark = False  # algoritma seçimi koşumdan koşuma süreyi oynatmasın
+    configure_torch()
     device = torch.device("cuda")
     gpu_handle = open_gpu_handle()
     statistics = load_channel_statistics(device)
@@ -72,11 +114,14 @@ def run_experiment(model_name: str, fraction: float, seed: int, epochs: int) -> 
     ram_after_data_mb = current_ram_mb()
     vram_after_data_mb = torch.cuda.memory_allocated() / BYTES_PER_MB
 
+    with ResourceMeter(gpu_handle) as idle_meter:
+        time.sleep(IDLE_BASELINE_SECONDS)
+
     warm_up(model_name, train_images, train_labels, statistics, seed)
 
+    complexity = analyze_model(build_model(model_name))
     set_seed(seed)
     model = build_model(model_name).to(device)
-    parameters = sum(parameter.numel() for parameter in model.parameters())
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
 
@@ -114,22 +159,23 @@ def run_experiment(model_name: str, fraction: float, seed: int, epochs: int) -> 
         "fraction": fraction,
         "seed": seed,
         "n_train": len(train_images),
-        "parameters": parameters,
+        "n_test": len(test_images),
         "epochs": epochs,
         "batch_size": BATCH_SIZE,
+        "parameters": complexity.parameters,
+        "forward_macs": complexity.forward_macs,
+        "train_flops_per_sample": complexity.training_flops_per_sample(),
+        "train_bytes_per_sample": complexity.training_bytes_per_sample(BATCH_SIZE),
+        "infer_bytes_per_sample": complexity.forward_bytes_per_sample(INFERENCE_BATCH_SIZE),
+        "idle_gpu_power_w": idle_meter.mean_gpu_power_watts,
+        "idle_cpu_power_w": idle_meter.mean_cpu_power_watts,
         "train_time_s": training_seconds,
-        "train_energy_j": training_meter.energy_joules,
-        "train_gpu_power_w": training_meter.mean_power_watts,
-        "train_gpu_util_pct": training_meter.mean_gpu_utilization,
-        "train_cpu_util_pct": training_meter.mean_cpu_utilization,
+        **energy_columns("train", training_meter, idle_meter),
         "train_peak_vram_mb": train_peak_vram_mb,
-        "train_peak_rss_mb": training_meter.peak_rss_mb,
         "infer_time_s_per_pass": inference_seconds_per_pass,
         "infer_ms_per_image": inference_seconds_per_pass / len(test_images) * 1000,
-        "infer_energy_j_per_pass": inference_meter.energy_joules / INFERENCE_PASSES,
-        "infer_gpu_power_w": inference_meter.mean_power_watts,
+        **energy_columns("infer", inference_meter, idle_meter, passes=INFERENCE_PASSES),
         "infer_peak_vram_mb": infer_peak_vram_mb,
-        "infer_peak_rss_mb": inference_meter.peak_rss_mb,
         "vram_after_data_mb": vram_after_data_mb,
         "ram_after_data_mb": ram_after_data_mb,
         "process_peak_ram_mb": process_peak_ram_mb(),
@@ -157,7 +203,8 @@ def main() -> None:
     append_run(arguments.output, row)
     print(
         f"{row['model']} fraction={row['fraction']} seed={row['seed']} n_train={row['n_train']} | "
-        f"train {row['train_time_s']:.1f} s, {row['train_energy_j']:.0f} J, {row['train_gpu_power_w']:.1f} W, "
+        f"train {row['train_time_s']:.1f} s, GPU {row['train_gpu_energy_j']:.0f} J + CPU {row['train_cpu_energy_j']:.0f} J "
+        f"(net {row['train_net_energy_j']:.0f} J), GPU {row['train_gpu_temp_max_c']:.0f}°C, "
         f"VRAM {row['train_peak_vram_mb']:.0f} MB | "
         f"infer {row['infer_ms_per_image']:.4f} ms/img | "
         f"acc {row['accuracy']:.4f}, macro-F1 {row['macro_f1']:.4f}"

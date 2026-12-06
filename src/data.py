@@ -29,7 +29,8 @@ def load_split(
     indices verilirse sadece o örnekler diskten okunur (RAM'e tüm set yüklenmez).
     İndeksler sıralanır; eğitimde zaten her epoch'ta karıştırılır.
     """
-    images = np.load(PREPARED_DATA_DIR / f"{split}_images.npy", mmap_mode="r")
+    # Alt küme seçilecekse sadece o satırlar diskten okunur; tüm set okunacaksa yazılabilir kopya yüklenir
+    images = np.load(PREPARED_DATA_DIR / f"{split}_images.npy", mmap_mode="r" if indices is not None else None)
     labels = load_labels(split)
     if indices is not None:
         indices = torch.sort(indices).values

@@ -1,7 +1,9 @@
 # SAT-6 (DeepSat) Time–Space–Energy–Performance Analysis
 
 MLP, Small CNN, Medium CNN ve Deep CNN modellerinin SAT-6 hava görüntüleri üzerinde eğitim/inference süresi,
-peak RAM/VRAM, enerji tüketimi ve başarı açısından karşılaştırılması.
+peak RAM/VRAM, enerji tüketimi (GPU + CPU) ve sınıflandırma başarısı açısından karşılaştırılması.
+Ek analizler: roofline modeli (teorik maliyet ile ölçülen hız ilişkisi) ve Green AI metrikleri
+(Türkiye şebekesine göre CO₂).
 
 ## Kurulum (Windows, PowerShell)
 
@@ -17,11 +19,12 @@ PyTorch'u https://pytorch.org/get-started/locally/ adresindeki seçiciyle kur
 pip install -r requirements.txt
 ```
 
-GPU doğrulama:
+## CPU güç ölçümü
 
-```powershell
-python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-```
+Windows'ta CPU enerji sayacına (RAPL) Python'dan erişilemediği için CPU paket gücü
+[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) ile okunur:
+programı **yönetici olarak** aç, `Options -> Remote Web Server -> Run` işaretle.
+Kod `http://localhost:8085/data.json` adresinden okur. Deney boyunca açık kalmalıdır.
 
 ## Veri
 
@@ -31,16 +34,30 @@ Kaggle `crawford/deepsat-sat6` zip'ini `data/` içine aç (sonuç: `data/archive
 python -m scripts.prepare_sat6
 ```
 
-## Model özeti
+## Çalıştırma sırası
 
 ```powershell
-python -m scripts.model_summary
+python -m scripts.check_sensors     # sensörler çalışıyor mu
+python -m scripts.model_summary     # teorik maliyet tablosu
+python -m scripts.run_all           # 60 koşum (4 model x 3 veri oranı x 5 seed), yarıda kalırsa devam eder
+python -m scripts.analyze           # tablolar ve grafikler -> results/analysis/
 ```
 
 ## Yapı
 
-- `src/config.py` — ortak sabitler (seed, epoch, batch size, veri oranları)
+- `src/config.py` — ortak sabitler (seed, epoch, batch size, veri oranları, sensör ayarları)
 - `src/models.py` — dört model
+- `src/complexity.py` — parametre, MAC, bellek trafiği ve aritmetik yoğunluk (teorik maliyet)
 - `src/data.py` — SAT-6 yükleme, stratified iç içe alt kümeler
+- `src/training.py` — eğitim döngüsü, tahmin, metrikler
+- `src/measurement.py` — süre, güç, enerji, sıcaklık, saat hızı, RAM ölçümü
+- `src/hardware_monitor.py` — LibreHardwareMonitor istemcisi (CPU gücü)
+- `src/results.py` — sonuç CSV'si
 - `scripts/` — çalıştırılabilir betikler
-- `results/` — ham deney çıktıları (CSV)
+- `results/` — ham deney çıktıları (`runs.csv`, `environment.json`) ve `analysis/`
+
+## Ölçüm notları
+
+- Hassasiyet saf FP32'dir (TF32 kapalı), roofline'daki FP32 tepe değeriyle karşılaştırılabilir olsun diye.
+- Net enerji = toplam enerji − (koşum öncesi ölçülen boşta güç × süre).
+- Bellek trafiği analitik bir tahmindir (önbellek etkileri yok); aritmetik yoğunluk buna göre hesaplanır.
