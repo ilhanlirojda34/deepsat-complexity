@@ -26,7 +26,7 @@ IDLE_COLOR = "#b3b3b3"
 FIGURE_DPI = 300
 FULL_DATA_FRACTION = 1.0
 HIGH_VARIATION_PERCENT = 10  # bu değerin üstünde değişkenlik katsayısı olan grup raporlanır
-CLOCK_DROP_RATIO = 0.7  # koşum içi en düşük SM saati, medyanın bu oranının altına inerse yavaşlama şüphesi
+CLOCK_DROP_RATIO = 0.9  # koşumun ortalama SM saati, tüm koşumların medyanının bu oranının altındaysa yavaşlama şüphesi
 HOT_GPU_CELSIUS = 87
 
 J_PER_KJ = 1e3
@@ -160,11 +160,12 @@ def write_quality_report(runs: pd.DataFrame) -> None:
     lines.append(f"Groups with train-time coefficient of variation > {HIGH_VARIATION_PERCENT}%: {len(noisy)}")
     lines += [f"- {MODEL_LABELS[model]}, fraction {fraction}: CV {cv:.1f}%" for (model, fraction), cv in noisy.items()]
 
+    # Anlık en düşük saat, ölçüm penceresinin başı/sonundaki geçişleri yakaladığı için ortalama saat kullanılır
     median_clock = runs["train_gpu_sm_clock_mean_mhz"].median()
-    throttled = runs[runs["train_gpu_sm_clock_min_mhz"] < CLOCK_DROP_RATIO * median_clock]
+    throttled = runs[runs["train_gpu_sm_clock_mean_mhz"] < CLOCK_DROP_RATIO * median_clock]
     hot = runs[runs["train_gpu_temp_max_c"] >= HOT_GPU_CELSIUS]
-    lines += ["", f"Runs whose minimum SM clock fell below {CLOCK_DROP_RATIO:.0%} of the median ({median_clock:.0f} MHz): {len(throttled)}"]
-    lines += [f"- {row.model} fraction={row.fraction} seed={row.seed}: min {row.train_gpu_sm_clock_min_mhz:.0f} MHz" for row in throttled.itertuples()]
+    lines += ["", f"Runs whose mean SM clock fell below {CLOCK_DROP_RATIO:.0%} of the median ({median_clock:.0f} MHz): {len(throttled)}"]
+    lines += [f"- {row.model} fraction={row.fraction} seed={row.seed}: mean {row.train_gpu_sm_clock_mean_mhz:.0f} MHz" for row in throttled.itertuples()]
     lines += ["", f"Runs with GPU temperature >= {HOT_GPU_CELSIUS}°C: {len(hot)}"]
     lines += [f"- {row.model} fraction={row.fraction} seed={row.seed}: {row.train_gpu_temp_max_c:.0f}°C" for row in hot.itertuples()]
     negative = runs[runs["infer_net_energy_j"] < 0]
@@ -232,7 +233,7 @@ def plot_tradeoff(runs: pd.DataFrame) -> None:
         energy = full.get_group(model)["train_total_energy_j"] / J_PER_KJ
         score = full.get_group(model)["macro_f1"]
         axis.errorbar(energy.mean(), score.mean(), xerr=energy.std(), yerr=score.std(), color=MODEL_COLORS[model],
-                      marker=MODEL_MARKERS[model], markersize=7, capsize=3, linewidth=0)
+                      marker=MODEL_MARKERS[model], markersize=7, capsize=3, linestyle="none", elinewidth=1.5)
         points[model] = (energy.mean(), score.mean())
     label_points(axis, points)
     axis.set_xscale("log")
@@ -250,7 +251,7 @@ def plot_inference(runs: pd.DataFrame) -> None:
         mflops = 2 * group["forward_macs"].iloc[0] / 1e6
         latency = group["infer_ms_per_image"] * MS_PER_S
         axis.errorbar(mflops, latency.mean(), yerr=latency.std(), color=MODEL_COLORS[model],
-                      marker=MODEL_MARKERS[model], markersize=7, capsize=3, linewidth=0)
+                      marker=MODEL_MARKERS[model], markersize=7, capsize=3, linestyle="none", elinewidth=1.5)
         points[model] = (mflops, latency.mean())
     label_points(axis, points)
     axis.set_xscale("log")
